@@ -4,6 +4,7 @@ from django.core import serializers
 from django.db import transaction
 from inventory_app.models import Product, Location, Warehouse, AuditLog, Order
 from datetime import datetime
+from inventory_app.utils.db_sequences import reset_sequences
 
 
 class Command(BaseCommand):
@@ -116,6 +117,7 @@ class Command(BaseCommand):
                 
                 # لا يوجد تقارير يومية بعد الإزالة
             
+            reset_sequences()
             self.stdout.write(self.style.SUCCESS('\n✓ تم الاستيراد بنجاح!'))
             
         except FileNotFoundError:

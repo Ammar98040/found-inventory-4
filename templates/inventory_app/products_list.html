@@ -554,6 +554,64 @@
             z-index: 10;
             position: relative;
         }
+        .full-list-banner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            background: linear-gradient(135deg, #0f766e 0%, #0d9488 100%);
+            color: #fff;
+            padding: 14px 18px;
+            border-radius: 10px;
+            margin-bottom: 16px;
+            font-size: 0.95rem;
+        }
+        .full-list-banner a {
+            color: #0f766e;
+            background: #fff;
+            font-weight: 700;
+            padding: 8px 14px;
+            border-radius: 8px;
+            text-decoration: none;
+        }
+        .full-list-banner a:hover { opacity: 0.95; }
+        .view-mode-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+            margin-bottom: 18px;
+        }
+        .btn-view-all {
+            background: #0f766e;
+            color: #fff !important;
+            border: none;
+            padding: 10px 16px;
+            border-radius: 8px;
+            font-weight: 600;
+            cursor: pointer;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .btn-view-all:hover { opacity: 0.92; }
+        .btn-view-pages {
+            background: #e0e7ff;
+            color: #3730a3 !important;
+            border: 1px solid #c7d2fe;
+            padding: 10px 16px;
+            border-radius: 8px;
+            font-weight: 600;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .btn-view-pages:hover { background: #dbeafe; }
+        .table-wrapper.full-list-mode table tbody tr:nth-child(even) { background: #f8fafc; }
+        .table-wrapper.full-list-mode table tbody tr:hover { background: #eef2ff !important; }
     </style>
 </head>
 <body>
@@ -563,12 +621,23 @@
             <h1>📦 قائمة المنتجات</h1>
         </div>
 
+        <div class="view-mode-bar">
+            {% if show_all %}
+            <span style="color:#0f766e; font-weight:700;">📋 عرض القائمة كاملة مفعّل</span>
+            <a class="btn-view-pages" href="{% url 'inventory_app:products_list' %}{% if search or selected_container %}?{% endif %}{% if search %}search={{ search|urlencode }}{% endif %}{% if search and selected_container %}&amp;{% endif %}{% if selected_container %}container={{ selected_container.id }}{% endif %}">📄 تقسيم الصفحات (15 في الصفحة)</a>
+            {% else %}
+            <a class="btn-view-all" href="{% url 'inventory_app:products_list' %}?view=all{% if search %}&amp;search={{ search|urlencode }}{% endif %}{% if selected_container %}&amp;container={{ selected_container.id }}{% endif %}">📋 عرض القائمة كاملة (مرتبة)</a>
+            {% endif %}
+        </div>
+
         <!-- البحث -->
         <div class="search-box">
             <form method="GET" style="display: flex; gap: 10px; width: 100%;">
+                {% if show_all %}<input type="hidden" name="view" value="all">{% endif %}
+                {% if selected_container %}<input type="hidden" name="container" value="{{ selected_container.id }}">{% endif %}
                 <input type="text" name="search" placeholder="ابحث عن منتج..." value="{{ search }}" style="flex: 1;">
                 <button type="submit" class="btn btn-primary">🔍 بحث</button>
-                {% if search %}<a href="/products/" class="btn btn-secondary">🗑️ مسح</a>{% endif %}
+                {% if search %}<a href="{% url 'inventory_app:products_list' %}{% if show_all and selected_container %}?view=all&amp;container={{ selected_container.id }}{% elif show_all %}?view=all{% elif selected_container %}?container={{ selected_container.id }}{% endif %}" class="btn btn-secondary">🗑️ مسح</a>{% endif %}
             </form>
         </div>
         
@@ -625,6 +694,13 @@
         </div>
         {% endif %}
 
+        {% if show_all %}
+        <div class="full-list-banner">
+            <span>يتم عرض جميع النتائج الحالية ({{ filtered_count }} منتج) مرتبة حسب رقم الصنف.</span>
+            <a href="{% url 'inventory_app:products_list' %}{% if search or selected_container %}?{% endif %}{% if search %}search={{ search|urlencode }}{% endif %}{% if search and selected_container %}&amp;{% endif %}{% if selected_container %}container={{ selected_container.id }}{% endif %}">عودة للصفحات</a>
+        </div>
+        {% endif %}
+
         <!-- إحصائيات المنتجات -->
         <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 20px; border-radius: 12px; margin-bottom: 30px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); color: white;">
             <div style="display: flex; justify-content: space-around; align-items: center; flex-wrap: wrap; gap: 20px;">
@@ -672,10 +748,16 @@
                         </button>
                     </div>
                     <div class="fixed-actions" style="gap: 8px;">
+                        <button class="btn btn--sm" onclick="openPriceModal()" style="background: #f59e0b; color: white;">💰 إدارة الأسعار</button>
                         <a href="{% url 'inventory_app:export_products_pdf' %}" class="btn btn--sm" target="_blank" style="background: #334155; color: white;">🧾 تصدير PDF</a>
                         <a href="{% url 'inventory_app:export_products_excel' %}" class="btn btn--sm" style="background: #0ea5e9; color: white;">📥 تصدير Excel</a>
                         <a href="{% url 'inventory_app:import_products_excel' %}" class="btn btn--sm" style="background: #22c55e; color: white;">📤 استيراد من Excel</a>
                         <a href="{% url 'inventory_app:container_list' %}" class="btn btn--sm" style="background: #6366f1; color: white;">📋 إدارة الحاويات</a>
+                        {% if not show_all %}
+                        <a href="{% url 'inventory_app:products_list' %}?view=all{% if search %}&amp;search={{ search|urlencode }}{% endif %}{% if selected_container %}&amp;container={{ selected_container.id }}{% endif %}" class="btn btn--sm" style="background: #0f766e; color: white;">📋 عرض الكل</a>
+                        {% else %}
+                        <a href="{% url 'inventory_app:products_list' %}{% if search or selected_container %}?{% endif %}{% if search %}search={{ search|urlencode }}{% endif %}{% if search and selected_container %}&amp;{% endif %}{% if selected_container %}container={{ selected_container.id }}{% endif %}" class="btn btn--sm" style="background: #3730a3; color: white;">📄 صفحات (15)</a>
+                        {% endif %}
                         {% if selected_container %}
                             <a href="{% url 'inventory_app:products_list' %}" class="btn btn--sm" style="background: #ef4444; color: white;">✕ إلغاء الفلترة</a>
                         {% endif %}
@@ -698,10 +780,16 @@
                             الإجراءات ▾
                         </button>
                         <div id="mobile-actions-dropdown" class="action-dropdown-content">
+                            <button onclick="openPriceModal()">💰 إدارة الأسعار</button>
                              <a href="{% url 'inventory_app:export_products_pdf' %}" target="_blank">🧾 تصدير PDF</a>
                             <a href="{% url 'inventory_app:export_products_excel' %}">📥 تصدير Excel</a>
                             <a href="{% url 'inventory_app:import_products_excel' %}">📤 استيراد من Excel</a>
                             <a href="{% url 'inventory_app:container_list' %}">📋 إدارة الحاويات</a>
+                            {% if not show_all %}
+                            <a href="{% url 'inventory_app:products_list' %}?view=all{% if search %}&amp;search={{ search|urlencode }}{% endif %}{% if selected_container %}&amp;container={{ selected_container.id }}{% endif %}">📋 عرض القائمة كاملة</a>
+                            {% else %}
+                            <a href="{% url 'inventory_app:products_list' %}{% if search or selected_container %}?{% endif %}{% if search %}search={{ search|urlencode }}{% endif %}{% if search and selected_container %}&amp;{% endif %}{% if selected_container %}container={{ selected_container.id }}{% endif %}">📄 وضع الصفحات</a>
+                            {% endif %}
                             {% if selected_container %}
                                 <a href="{% url 'inventory_app:products_list' %}" style="color: #ef4444;">✕ إلغاء الفلترة</a>
                             {% endif %}
@@ -710,7 +798,7 @@
                 </div>
             </div>
             {% if products %}
-                <div class="table-wrapper">
+                <div class="table-wrapper{% if show_all %} full-list-mode{% endif %}">
                     <table>
                     <thead>
                         <tr>
@@ -806,7 +894,7 @@
                         <span id="delete-selected-count-bottom">حذف المحدد (0)</span>
                     </button>
 
-                    {% if page_obj.paginator.num_pages > 1 %}
+                    {% if page_obj.paginator.num_pages > 1 and not show_all %}
                     <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                         <span style="color:#64748b; font-size:0.9rem; margin-left:8px;">
                             صفحة {{ page_obj.number }} من {{ page_obj.paginator.num_pages }}
@@ -1316,6 +1404,35 @@
         <img class="image-modal-content" id="modalImage" onclick="event.stopPropagation()">
     </div>
 
+    <!-- نافذة إدارة الأسعار -->
+    <div id="priceModal" class="image-modal" style="display: none; align-items: center; justify-content: center;">
+        <div style="background: white; width: 90%; max-width: 500px; padding: 25px; border-radius: 12px; box-shadow: var(--shadow-2xl); position: relative; direction: rtl;">
+            <h2 style="margin-top: 0; color: #1f2937; display: flex; align-items: center; gap: 10px; font-size: 1.5rem;">
+                💰 إدارة الأسعار
+            </h2>
+            <p style="color: #6b7280; margin-bottom: 20px;">تحديث السعر لمجموعة من المنتجات دفعة واحدة.</p>
+            
+            <div style="margin-bottom: 15px;">
+                <label style="display: block; font-weight: 600; margin-bottom: 8px; color: #374151;">السعر الجديد:</label>
+                <input type="number" id="bulk-price-input" step="0.01" placeholder="مثلاً: 240" style="width: 100%; padding: 12px; border: 2px solid #e5e7eb; border-radius: 8px; font-size: 1rem;">
+            </div>
+            
+            <div style="margin-bottom: 20px;">
+                <label style="display: block; font-weight: 600; margin-bottom: 8px; color: #374151;">أرقام المنتجات (رقم في كل سطر):</label>
+                <textarea id="bulk-products-input" rows="6" placeholder="مثلاً:&#10;0100&#10;985&#10;200" style="width: 100%; padding: 12px; border: 2px solid #e5e7eb; border-radius: 8px; font-size: 1rem; font-family: monospace;"></textarea>
+            </div>
+            
+            <div id="bulk-price-results" style="margin-bottom: 20px; max-height: 150px; overflow-y: auto; display: none; padding: 10px; border-radius: 8px; background: #f9fafb;">
+                <!-- ستظهر النتائج هنا -->
+            </div>
+            
+            <div style="display: flex; gap: 10px; justify-content: flex-end;">
+                <button onclick="closePriceModal()" class="btn btn--secondary" style="padding: 10px 20px;">إلغاء</button>
+                <button onclick="submitBulkPrices()" id="submit-bulk-btn" class="btn btn--primary" style="padding: 10px 20px; background: #f59e0b; border-color: #f59e0b;">تحديث الأسعار</button>
+            </div>
+        </div>
+    </div>
+
     <script>
         function openImageModal(src) {
             const modal = document.getElementById('imageModal');
@@ -1330,11 +1447,85 @@
             modal.style.display = 'none';
             document.body.style.overflow = 'auto'; // إعادة التمرير
         }
+
+        function openPriceModal() {
+            document.getElementById('priceModal').style.display = 'flex';
+            document.getElementById('bulk-price-results').style.display = 'none';
+            document.getElementById('bulk-price-results').innerHTML = '';
+            document.body.style.overflow = 'hidden';
+        }
+
+        function closePriceModal() {
+            document.getElementById('priceModal').style.display = 'none';
+            document.body.style.overflow = 'auto';
+        }
+
+        async function submitBulkPrices() {
+            const price = document.getElementById('bulk-price-input').value;
+            const productNumbers = document.getElementById('bulk-products-input').value;
+            const btn = document.getElementById('submit-bulk-btn');
+            const resultsDiv = document.getElementById('bulk-price-results');
+
+            if (!price || !productNumbers.trim()) {
+                alert('يرجى إدخال السعر وأرقام المنتجات');
+                return;
+            }
+
+            btn.disabled = true;
+            btn.innerHTML = 'جاري التحديث...';
+            resultsDiv.style.display = 'block';
+            resultsDiv.innerHTML = '<div style="text-align:center;">جاري معالجة الطلب...</div>';
+
+            try {
+                const response = await fetch('/api/bulk-update-prices/', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value
+                    },
+                    body: JSON.stringify({
+                        price: price,
+                        product_numbers: productNumbers
+                    })
+                });
+
+                const data = await response.json();
+                
+                if (data.success) {
+                    let resultsHtml = `<div style="color: #059669; font-weight: bold; margin-bottom: 10px;">${data.message}</div>`;
+                    resultsHtml += '<ul style="list-style: none; padding: 0; margin: 0; font-size: 0.9rem; text-align: right;">';
+                    
+                    data.results.forEach(res => {
+                        const icon = res.status === 'success' ? '✅' : '❌';
+                        const color = res.status === 'success' ? '#059669' : '#dc2626';
+                        const errorMsg = res.message ? ` - ${res.message}` : '';
+                        resultsHtml += `<li style="color: ${color}; margin-bottom: 4px;">${icon} ${res.product_number}${errorMsg}</li>`;
+                    });
+                    
+                    resultsHtml += '</ul>';
+                    resultsDiv.innerHTML = resultsHtml;
+                    
+                    // تحديث الصفحة بعد 2 ثانية لرؤية التغييرات
+                    setTimeout(() => {
+                        window.location.reload();
+                    }, 2000);
+                } else {
+                    resultsDiv.innerHTML = `<div style="color: #dc2626;">${data.message}</div>`;
+                    btn.disabled = false;
+                    btn.innerHTML = 'تحديث الأسعار';
+                }
+            } catch (error) {
+                resultsDiv.innerHTML = `<div style="color: #dc2626;">حدث خطأ في الاتصال بالسيرفر</div>`;
+                btn.disabled = false;
+                btn.innerHTML = 'تحديث الأسعار';
+            }
+        }
         
         // إغلاق النافذة عند الضغط على زر ESC
         document.addEventListener('keydown', function(event) {
             if (event.key === "Escape") {
                 closeImageModal();
+                closePriceModal();
             }
         });
     </script>

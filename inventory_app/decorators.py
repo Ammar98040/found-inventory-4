@@ -14,8 +14,11 @@ def admin_required(view_func):
     """تأكد من أن المستخدم مسؤول"""
     @wraps(view_func)
     def _wrapped_view(request, *args, **kwargs):
-        # Check if it's an API or AJAX request
-        is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.path.startswith('/api/')
+        is_ajax = (
+            request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+            or request.path.startswith('/api/')
+            or 'application/json' in (request.headers.get('Accept') or '').lower()
+        )
 
         if not request.user.is_authenticated:
             if is_ajax:
@@ -45,8 +48,11 @@ def staff_required(view_func):
     """تأكد من أن المستخدم موظف أو مسؤول (أي مستخدم مسجل دخول)"""
     @wraps(view_func)
     def _wrapped_view(request, *args, **kwargs):
-        # Check if it's an API or AJAX request
-        is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.path.startswith('/api/')
+        is_ajax = (
+            request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+            or request.path.startswith('/api/')
+            or 'application/json' in (request.headers.get('Accept') or '').lower()
+        )
 
         if not request.user.is_authenticated:
             if is_ajax:

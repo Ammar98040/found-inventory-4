@@ -271,3 +271,23 @@ class UserActivityLog(models.Model):
         return f"{self.user.username} - {self.action}"
 
 
+
+
+class StoredFile(models.Model):
+    """ملف (صورة منتج) محفوظ داخل قاعدة البيانات نفسها بدل مجلد خارجي.
+
+    يضمن بقاء الصور مع قاعدة PostgreSQL عند أي نشر أو إعادة تشغيل، دون Volume للملفات.
+    """
+    name = models.CharField(max_length=255, unique=True, verbose_name='مسار الملف')
+    content = models.BinaryField(verbose_name='المحتوى')
+    content_type = models.CharField(max_length=100, default='application/octet-stream')
+    size = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'ملف مخزن'
+        verbose_name_plural = 'الملفات المخزنة'
+
+    def __str__(self):
+        return self.name

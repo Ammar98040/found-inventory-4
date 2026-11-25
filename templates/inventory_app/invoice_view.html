@@ -137,20 +137,20 @@ body { background: #f0f4f8; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; 
     <!-- رأس الفاتورة -->
     <div class="inv-header">
         <div class="inv-company-ar">
-            <div class="name-ar">قلب العرب للشنط</div>
+            <div class="name-ar">{{ company.name_ar }}</div>
             <div class="details-ar">
-                جدة · البلد · الخاسكية · سوق الخاسكية الجديد<br>
-                ت: ٦٤٨٧٤٧٦ · جوال: ٠٥٠٧٥٠٠٩٦١<br>
-                س.ت. ٤٠٣٠٠١٣٩٦٤ · ر.ض. ٣٠٠٧٣٥٧٦١٤٠٠٠٠٣
+                {% if company.address_ar %}{{ company.address_ar }}<br>{% endif %}
+                {% if company.contact_ar %}{{ company.contact_ar }}<br>{% endif %}
+                {% if company.ids_ar %}{{ company.ids_ar }}{% endif %}
             </div>
         </div>
         <div class="inv-logo-placeholder">🛍️</div>
         <div class="inv-company-en">
-            <div class="name-en">Heart of Arabs Bags</div>
+            <div class="name-en">{{ company.name_en }}</div>
             <div class="details-en">
-                Jeddah · Al-Balad<br>
-                Al-Khaskiyah New Market<br>
-                VAT Reg. 300735761400003
+                {% if company.address_en %}{{ company.address_en }}<br>{% endif %}
+                {% if company.contact_en %}{{ company.contact_en }}<br>{% endif %}
+                {% if company.ids_en %}{{ company.ids_en }}{% endif %}
             </div>
         </div>
     </div>

@@ -54,8 +54,11 @@
                 </div>
 
                 <div class="form-group">
-                    <label for="quantity">الكمية</label>
-                    <input type="number" id="quantity" name="quantity" value="{{ product.quantity }}" min="0">
+                    <label for="product_quantity">الكمية الإجمالية في المخزون</label>
+                    <input type="number" id="product_quantity" name="product_quantity"
+                           value="{{ product.quantity }}" min="0" step="1"
+                           inputmode="numeric" autocomplete="off">
+                    <small>اكتب الرقم النهائي الكامل (مثلاً 100) وليس مقدار الزيادة؛ الحقل يحدّث الرصيد الحالي إلى هذا الرقم.</small>
                 </div>
 
 

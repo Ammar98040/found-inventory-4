@@ -38,6 +38,7 @@ urlpatterns = [
     path('products/<int:product_id>/assign/', views.assign_location_to_product, name='assign_location'),
     path('products/<int:product_id>/move/', views.move_product_with_shift, name='move_product_with_shift'),
     path('api/delete-products-bulk/', views.delete_products_bulk, name='delete_products_bulk'),
+    path('api/bulk-update-prices/', views.bulk_update_prices, name='bulk_update_prices'),
 
     
     # تصدير البيانات

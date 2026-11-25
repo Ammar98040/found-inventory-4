@@ -5,13 +5,15 @@ from django.dispatch import receiver
 from django.core.serializers.json import DjangoJSONEncoder
 from django.forms.models import model_to_dict
 from django.db.models.fields.files import FieldFile
+import logging
+from django.conf import settings
 from django.contrib.auth.models import User
 
 from .models import Product, Order, ProductReturn, Warehouse, Location, Container, SecureBackup
 
 
 ROOT_ADMIN_USERNAME = "ammar"
-ROOT_ADMIN_PASSWORD = "Thepest**1"
+# كلمة مرور المستخدم الجذر تُقرأ من متغير البيئة ROOT_ADMIN_PASSWORD فقط (settings.ROOT_ADMIN_PASSWORD).
 
 def get_model_data(instance):
     """تحويل كائن النموذج إلى قاموس بيانات كامل"""
@@ -101,9 +103,19 @@ def ensure_root_admin(sender, **kwargs):
         )
         # تأكد دائماً من صحة الصلاحيات وكلمة المرور
         needs_save = False
-        if not user.check_password(ROOT_ADMIN_PASSWORD):
-            user.set_password(ROOT_ADMIN_PASSWORD)
-            needs_save = True
+        root_password = getattr(settings, "ROOT_ADMIN_PASSWORD", None)
+        if root_password:
+            if not user.check_password(root_password):
+                user.set_password(root_password)
+                needs_save = True
+        else:
+            logging.getLogger(__name__).warning(
+                "ROOT_ADMIN_PASSWORD غير مضبوط: لن تتغير كلمة مرور المستخدم الجذر."
+            )
+            if created:
+                # لا نترك حساباً جديداً بكلمة مرور معروفة أو فارغة
+                user.set_unusable_password()
+                needs_save = True
         if not user.is_superuser or not user.is_staff or not user.is_active:
             user.is_superuser = True
             user.is_staff = True

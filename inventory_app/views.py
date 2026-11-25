@@ -4,11 +4,15 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import authenticate, login as auth_login, logout as auth_logout
 from django.contrib.auth.models import User
+import hmac
 from django.views.decorators.csrf import csrf_exempt
+from django.core.files.storage import default_storage
+from .storage import import_legacy_media
+from .utils.db_sequences import reset_sequences
 from django.views.decorators.http import require_http_methods
 from django.db import transaction
 from django.db import models as db_models
-from .models import Product, Location, Warehouse, AuditLog, Order, ProductReturn, UserProfile, UserActivityLog, Container, SecureBackup, Invoice
+from .models import Product, Location, Warehouse, AuditLog, Order, ProductReturn, UserProfile, UserActivityLog, Container, SecureBackup, Invoice, StoredFile
 from .decorators import admin_required, staff_required, exclude_maintenance, exclude_admin_dashboard, get_user_type, is_admin
 from .forms import LoginForm, RegisterStaffForm, ProductForm, EditStaffForm
 from .ocr_service import analyze_invoice_image
@@ -19,6 +23,7 @@ import io
 import os
 from pathlib import Path
 from django.core import serializers
+from django.core.serializers.json import DjangoJSONEncoder
 from datetime import datetime, timedelta
 from django.utils import timezone
 from django.views.decorators.cache import never_cache, cache_page
@@ -49,6 +54,32 @@ def get_cached_or_set(cache_key, callable_func, timeout=300):
         data = callable_func()
         cache.set(cache_key, data, timeout)
     return data
+
+
+def _parse_post_non_negative_int(request, field_name, default=0):
+    """
+    قراءة عدد صحيح من POST بشكل آمن: آخر قيمة غير فارغة إن وُجدت أكثر من مفتاح بنفس الاسم،
+    ودعم الأرقام العربية والفواصل، وتجنب interpret خاطئ يؤدي لـ 0 أو قيمة خاطئة.
+    """
+    for raw in reversed(request.POST.getlist(field_name)):
+        if raw is None:
+            continue
+        s = str(raw).strip().replace(',', '').replace('\u066c', '').replace(' ', '')
+        if not s:
+            continue
+        digit_map = str.maketrans(
+            '\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669'
+            '\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9',
+            '01234567890123456789'
+        )
+        s = s.translate(digit_map)
+        try:
+            n = int(float(s))
+            return max(0, n)
+        except (ValueError, TypeError):
+            continue
+    return default
+
 
 # Helper function لمعالجة المواقع من Excel
 def parse_location_string(location_str):
@@ -910,10 +941,16 @@ def products_list(request):
     # احسب العدد بعد الفلترة (إذا كان هناك بحث أو حاوية)
     filtered_count = products.count() if (search or container_id) else total_count
 
-    # ترقيم الصفحات — 15 منتج في كل صفحة
-    paginator = Paginator(products, 15)
+    # عرض الكل: جدول واحد مرتب بكل النتائج الحالية (مع احترام البحث/الحاوية)
+    show_all = (request.GET.get('view') or '').strip().lower() == 'all'
     page_number = request.GET.get('page', 1)
-    page_obj = paginator.get_page(page_number)
+    if show_all:
+        per_page = max(filtered_count, 1) if filtered_count > 0 else 1
+        paginator = Paginator(products, per_page)
+        page_obj = paginator.get_page(1)
+    else:
+        paginator = Paginator(products, 15)
+        page_obj = paginator.get_page(page_number)
 
     # جلب جميع الحاويات للقائمة المنسدلة
     containers = Container.objects.all().order_by('name')
@@ -926,6 +963,7 @@ def products_list(request):
         'containers': containers,
         'filtered_count': filtered_count,
         'selected_container': selected_container,
+        'show_all': show_all,
     })
 
 
@@ -952,12 +990,16 @@ def product_add(request):
             else:
                 price_val = None
 
+            if 'product_quantity' in request.POST:
+                qty = _parse_post_non_negative_int(request, 'product_quantity')
+            else:
+                qty = _parse_post_non_negative_int(request, 'quantity')
             product = Product.objects.create(
                 product_number=request.POST.get('product_number'),
                 name=request.POST.get('name', ''),
                 # category=request.POST.get('category', ''), # Removed
                 description=request.POST.get('description', ''),
-                quantity=int(request.POST.get('quantity', 0) or 0),
+                quantity=qty,
                 price=price_val
             )
             
@@ -992,73 +1034,67 @@ def product_edit(request, product_id):
     
     if request.method == 'POST':
         try:
-            # حفظ القيم القديمة
-            old_product_number = product.product_number
-            old_name = product.name
-            # old_category = product.category  # Removed
-            old_quantity = product.quantity
-            old_price = product.price
-            
-            # التعديل
-            new_product_number = request.POST.get('product_number')
-            new_name = request.POST.get('name', '')
-            # new_category = request.POST.get('category', '')  # Removed
-            new_quantity = int(request.POST.get('quantity', 0) or 0)
-            
-            price_val = request.POST.get('price', '')
-            if price_val:
-                new_price = float(price_val)
-            else:
-                new_price = None
-            
-            product.product_number = new_product_number
-            product.name = new_name
-            # product.category = new_category  # Removed
-            product.description = request.POST.get('description', '')
-            product.quantity = new_quantity
-            product.price = new_price
-            
-            # حذف الصورة إذا تم تحديد الخيار
-            if request.POST.get('delete_image') == '1' and product.image:
-                product.image.delete()
-                product.image = None
-            
-            # رفع صورة جديدة إذا تم اختيارها
-            if 'image' in request.FILES:
-                # حذف الصورة القديمة إذا كانت موجودة
-                if product.image:
+            with transaction.atomic():
+                product = Product.objects.select_for_update().get(pk=product_id)
+                old_product_number = product.product_number
+                old_name = product.name
+                old_quantity = product.quantity
+                old_price = product.price
+
+                new_product_number = (request.POST.get('product_number') or '').strip()
+                new_name = request.POST.get('name', '')
+                if 'product_quantity' in request.POST:
+                    new_quantity = _parse_post_non_negative_int(request, 'product_quantity')
+                else:
+                    new_quantity = _parse_post_non_negative_int(request, 'quantity')
+
+                price_val = request.POST.get('price', '')
+                if price_val:
+                    new_price = float(price_val)
+                else:
+                    new_price = None
+
+                product.product_number = new_product_number or product.product_number
+                product.name = new_name
+                product.description = request.POST.get('description', '')
+                product.quantity = new_quantity
+                product.price = new_price
+
+                if request.POST.get('delete_image') == '1' and product.image:
                     product.image.delete()
-                product.image = request.FILES['image']
-            
-            product.save()
-            
-            # تسجيل التغييرات في السجل
-            changes = []
-            if old_product_number != new_product_number:
-                changes.append(f'رقم المنتج: {old_product_number} → {new_product_number}')
-            if old_name != new_name:
-                changes.append(f'الاسم: {old_name} → {new_name}')
-            # if old_category != new_category:
-            #     changes.append(f'الفئة: {old_category} → {new_category}')
-            if old_quantity != new_quantity:
-                changes.append(f'الكمية: {old_quantity} → {new_quantity}')
-            if old_price != new_price:
-                changes.append(f'السعر: {old_price} → {new_price}')
-            
-            if changes:
-                AuditLog.objects.create(
-                    action='updated',
-                    product=product,
-                    product_number=product.product_number,
-                    quantity_before=old_quantity,
-                    quantity_after=new_quantity,
-                    quantity_change=new_quantity - old_quantity,
-                    notes='تغييرات: ' + ' | '.join(changes),
-                    user=request.user.username if request.user.is_authenticated else 'Guest'
-                )
-            
+                    product.image = None
+
+                if 'image' in request.FILES:
+                    if product.image:
+                        product.image.delete()
+                    product.image = request.FILES['image']
+
+                product.save()
+
+                changes = []
+                if old_product_number != product.product_number:
+                    changes.append(f'رقم المنتج: {old_product_number} → {product.product_number}')
+                if old_name != new_name:
+                    changes.append(f'الاسم: {old_name} → {new_name}')
+                if old_quantity != new_quantity:
+                    changes.append(f'الكمية: {old_quantity} → {new_quantity}')
+                if old_price != new_price:
+                    changes.append(f'السعر: {old_price} → {new_price}')
+
+                if changes:
+                    AuditLog.objects.create(
+                        action='updated',
+                        product=product,
+                        product_number=product.product_number,
+                        quantity_before=old_quantity,
+                        quantity_after=new_quantity,
+                        quantity_change=new_quantity - old_quantity,
+                        notes='تغييرات: ' + ' | '.join(changes),
+                        user=request.user.username if request.user.is_authenticated else 'Guest'
+                    )
+
             messages.success(request, 'تم تعديل المنتج بنجاح')
-            return redirect('inventory_app:product_detail', product_id=product.id)
+            return redirect('inventory_app:product_detail', product_id=product_id)
         except Exception as e:
             messages.error(request, f'خطأ: {str(e)}')
     
@@ -2150,7 +2186,7 @@ def export_order_pdf(request, order_id):
                 if prod.image:
                     try:
                         import base64
-                        with open(prod.image.path, "rb") as image_file:
+                        with prod.image.open('rb') as image_file:
                             encoded_string = base64.b64encode(image_file.read()).decode('utf-8')
                             img_html = f'<img src="data:image/jpeg;base64,{encoded_string}" style="max-width: 50px; max-height: 50px; object-fit: contain;">'
                     except:
@@ -2720,19 +2756,12 @@ def export_backup_full(request):
     if not request.user.is_authenticated:
         return JsonResponse({'success': False, 'error': 'الرجاء تسجيل الدخول'})
     try:
-        media_root = Path(getattr(settings, 'MEDIA_ROOT', None) or (settings.BASE_DIR / 'media'))
-        products_dir = media_root / 'products'
-        images_count = 0
-        if products_dir.exists():
-            images_count = sum(1 for f in products_dir.rglob('*') if f.is_file())
-        data = _build_backup_data(include_images_count=images_count)
+        import_legacy_media()  # أي صور قديمة على القرص تدخل النسخة أيضاً
+        stored_files = StoredFile.objects.filter(name__startswith='products/')
+        image_names = [n[len('products/'):] for n in stored_files.values_list('name', flat=True)]
+        data = _build_backup_data(include_images_count=len(image_names))
         json_data = json.dumps(data, ensure_ascii=False, indent=2)
         buffer = io.BytesIO()
-        image_files = []
-        if products_dir.exists():
-            for f in products_dir.rglob('*'):
-                if f.is_file():
-                    image_files.append(f.relative_to(products_dir).as_posix())
         with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
             zf.writestr('data.json', json_data.encode('utf-8'))
             manifest = {
@@ -2741,14 +2770,12 @@ def export_backup_full(request):
                 'version': data['export_info']['version'],
                 'stats': data['backup_stats'],
                 'sections': data['export_info']['sections'],
-                'images_in_zip': len(image_files),
-                'image_paths': sorted(image_files),
+                'images_in_zip': len(image_names),
+                'image_paths': sorted(image_names),
             }
             zf.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False, indent=2))
-            for f in (products_dir / p for p in image_files):
-                if f.exists():
-                    arcname = 'media/products/' + f.relative_to(products_dir).as_posix()
-                    zf.write(f, arcname)
+            for stored in stored_files.iterator(chunk_size=50):
+                zf.writestr('media/' + stored.name, bytes(stored.content))
         buffer.seek(0)
         filename = f'backup_full_with_images_{datetime.now().strftime("%Y%m%d_%H%M%S")}.zip'
         response = HttpResponse(buffer.getvalue(), content_type='application/zip')
@@ -2778,20 +2805,18 @@ def import_backup(request):
 
         # إذا كان الملف ZIP (نسخة احتياطية مع الصور)
         if zipfile.is_zipfile(io.BytesIO(raw_bytes)):
-            media_root = Path(getattr(settings, 'MEDIA_ROOT', None) or (settings.BASE_DIR / 'media'))
             with zipfile.ZipFile(io.BytesIO(raw_bytes), 'r') as zf:
                 if 'data.json' in zf.namelist():
                     raw_bytes = zf.read('data.json')
                 else:
                     return JsonResponse({'success': False, 'error': 'ملف ZIP غير صالح: data.json مفقود'})
-                # استخراج الصور إلى مجلد media
+                # استعادة الصور إلى قاعدة البيانات بنفس أسمائها (تبقى مع القاعدة بلا Volume)
                 for name in zf.namelist():
                     if name.startswith('media/products/') and not name.endswith('/'):
-                        rel = name.replace('media/products/', '')
-                        dest = media_root / 'products' / rel
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        with zf.open(name) as src, open(dest, 'wb') as dst:
-                            dst.write(src.read())
+                        stored_name = name[len('media/'):]
+                        if '..' in stored_name.split('/'):
+                            continue
+                        default_storage.write(stored_name, zf.read(name), overwrite=True)
 
         data, parse_meta = _load_backup_data(raw_bytes, filename)
         if data is None:
@@ -3108,6 +3133,9 @@ def import_backup(request):
                     except Exception as e:
                         import_errors.append(f"user_activity_logs[{i}]: {str(e)}")
         
+        # PostgreSQL: تحديث عدّادات الأرقام بعد الاستيراد بمفاتيح صريحة، وإلا تفشل الإضافات الجديدة بتكرار المفتاح
+        reset_sequences()
+
         if import_errors:
             return JsonResponse({
                 'success': False,
@@ -3167,11 +3195,12 @@ def delete_data(request):
         data = json.loads(request.body)
         # التحقق من كلمة المرور
         password = str(data.get('password', '') or '').strip()
-        # ملاحظة أمنية: يفضل وضع كلمة المرور في الإعدادات/المتغيرات البيئية
-        REQUIRED_PASSWORD = 'Thepest**1'
+        required_password = getattr(settings, 'DATA_DELETE_PASSWORD', None)
+        if not required_password:
+            return JsonResponse({'success': False, 'error': 'لم يتم ضبط كلمة مرور الحذف في إعدادات السيرفر (DATA_DELETE_PASSWORD)'}, status=403)
         if not password:
             return JsonResponse({'success': False, 'error': 'يجب إدخال كلمة مرور الحذف'}, status=400)
-        if password != REQUIRED_PASSWORD:
+        if not hmac.compare_digest(password.encode('utf-8'), str(required_password).encode('utf-8')):
             return JsonResponse({'success': False, 'error': 'كلمة مرور غير صحيحة'}, status=403)
         
         # قراءة البيانات المحددة للحذف
@@ -4633,6 +4662,33 @@ def return_detail(request, return_id):
 
 # ==================== استيراد المنتجات من Excel ====================
 
+
+def _excel_cell_to_serializable(v):
+    """تحويل قيمة خلية Excel (openpyxl مع data_only) إلى نوع آمن لـ JSON والجلسة."""
+    if v is None:
+        return None
+    from datetime import date, datetime, time
+    from decimal import Decimal
+
+    if isinstance(v, datetime):
+        return v.isoformat()
+    if isinstance(v, date):
+        return v.isoformat()
+    if isinstance(v, time):
+        return v.isoformat()
+    if isinstance(v, Decimal):
+        return float(v)
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        return v
+    if isinstance(v, str):
+        return v
+    return str(v)
+
+
 @login_required
 @admin_required
 def import_products_excel(request):
@@ -4675,7 +4731,7 @@ def upload_excel_file(request):
             else:
                 # البيانات
                 if any(cell is not None for cell in row):  # تجاهل الصفوف الفارغة
-                    data.append(list(row))
+                    data.append([_excel_cell_to_serializable(c) for c in row])
         
         request.session['excel_data'] = {
             'headers': headers,
@@ -4685,14 +4741,18 @@ def upload_excel_file(request):
         total_rows     = len(data)
         detected       = _auto_detect_columns(headers)
 
-        return JsonResponse({
-            'success':          True,
-            'headers':          headers,
-            'data':             data[:50],
-            'total_rows':       total_rows,
-            'preview_limit':    total_rows,
-            'detected_mapping': detected,
-        })
+        return JsonResponse(
+            {
+                'success': True,
+                'headers': headers,
+                'data': data[:50],
+                'total_rows': total_rows,
+                'preview_limit': total_rows,
+                'detected_mapping': detected,
+            },
+            encoder=DjangoJSONEncoder,
+            json_dumps_params={'ensure_ascii': False},
+        )
 
     except Exception as e:
         return JsonResponse({'error': f'خطأ في قراءة الملف: {str(e)}'}, status=500)
@@ -4749,6 +4809,37 @@ def preview_excel_data(request):
         rows       = excel_data['data']
         total_rows = len(rows)
 
+        from collections import Counter
+
+        def _peek_product_number(row):
+            try:
+                idx = column_mapping.get('product_number')
+                if idx is None:
+                    return None
+                v = row[idx]
+                return str(v).strip() if v is not None else None
+            except (IndexError, KeyError):
+                return None
+
+        pn_in_file = []
+        for row in rows:
+            if not any(c for c in row if c is not None):
+                continue
+            pn0 = _peek_product_number(row)
+            if pn0:
+                pn_in_file.append(pn0)
+
+        pn_counter = Counter(pn_in_file)
+        duplicate_pn_set = {n for n, c in pn_counter.items() if c > 1}
+        distinct_pns = list(pn_counter.keys())
+        existing_numbers = (
+            set(Product.objects.filter(product_number__in=distinct_pns).values_list('product_number', flat=True))
+            if distinct_pns
+            else set()
+        )
+        already_in_system = sorted(existing_numbers)
+        duplicate_in_file_numbers = sorted(duplicate_pn_set)
+
         # أعمدة اختيارية
         has_image      = 'image'      in column_mapping and column_mapping['image']      is not None
         has_price      = 'price'      in column_mapping and column_mapping['price']      is not None
@@ -4802,6 +4893,7 @@ def preview_excel_data(request):
                 if total_quantity is None: errors.append('الكمية فارغة')
 
                 if errors:
+                    dup_nf = bool(product_number and product_number in duplicate_pn_set)
                     preview_data.append({
                         'row':            row_idx,
                         'product_number': product_number or 'فارغ',
@@ -4816,6 +4908,8 @@ def preview_excel_data(request):
                         'message':        '⚠️ ' + ' | '.join(errors),
                         'original_number': product_number or 'فارغ',
                         'final_number':    product_number or 'فارغ',
+                        'duplicate_in_file': dup_nf,
+                        'file_duplicate_count': pn_counter.get(product_number, 0) if product_number else 0,
                     })
                     continue
 
@@ -4823,6 +4917,8 @@ def preview_excel_data(request):
                 existing = Product.objects.filter(product_number=product_number).first()
                 status  = 'exists' if existing else 'new'
                 message = f'موجود مسبقاً (الكمية الحالية: {existing.quantity})' if existing else 'منتج جديد'
+
+                dup_f = product_number in duplicate_pn_set
 
                 preview_data.append({
                     'row':            row_idx,
@@ -4838,6 +4934,8 @@ def preview_excel_data(request):
                     'message':        message,
                     'original_number': product_number,
                     'final_number':    product_number,
+                    'duplicate_in_file': dup_f,
+                    'file_duplicate_count': pn_counter.get(product_number, 0),
                 })
 
             except Exception as e:
@@ -4846,9 +4944,10 @@ def preview_excel_data(request):
                     'image_url': None, 'price': None, 'container_name': None,
                     'total_quantity': 0, 'location': '', 'status': 'error',
                     'message': str(e), 'original_number': 'N/A', 'final_number': 'N/A',
+                    'duplicate_in_file': False, 'file_duplicate_count': 0,
                 })
 
-        # اكتشاف الحاويات الجديدة (غير الموجودة في قاعدة البيانات)
+        # اكتشاف الحاويات الجديدة
         new_containers = []
         if has_container:
             excel_containers = set()
@@ -4870,6 +4969,8 @@ def preview_excel_data(request):
             'total_rows':     len(preview_data),
             'full_rows':      total_rows,
             'new_containers': new_containers,
+            'already_in_system': already_in_system,
+            'duplicate_in_file_numbers': duplicate_in_file_numbers,
         })
 
     except Exception as e:
@@ -5963,6 +6064,77 @@ def api_orders_total(request):
             {'success': False, 'error': str(e)},
             json_dumps_params={'ensure_ascii': False}
         )
+
+@csrf_exempt
+@admin_required
+def bulk_update_prices(request):
+    """
+    تحديث أسعار مجموعة من المنتجات دفعة واحدة بناءً على أرقام المنتجات.
+    """
+    if request.method == 'POST':
+        try:
+            data = json.loads(request.body)
+            new_price = data.get('price')
+            product_numbers_raw = data.get('product_numbers', "")
+            
+            # معالجة قائمة أرقام المنتجات (من نص إلى قائمة)
+            if isinstance(product_numbers_raw, str):
+                # تقسيم حسب السطر أو الفاصلة
+                product_numbers = [p.strip() for p in product_numbers_raw.replace(',', '\n').split('\n') if p.strip()]
+            else:
+                product_numbers = product_numbers_raw
+
+            if new_price is None or not product_numbers:
+                return JsonResponse({'success': False, 'message': 'بيانات غير مكتملة: يرجى إدخال السعر وأرقام المنتجات'})
+            
+            try:
+                # تحويل السعر ودعم الأرقام العربية
+                digit_map = str.maketrans(
+                    '\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669'
+                    '\u06f0\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6\u06f7\u06f8\u06f9',
+                    '01234567890123456789'
+                )
+                price_str = str(new_price).translate(digit_map)
+                new_price_val = float(price_str)
+            except (ValueError, TypeError):
+                return JsonResponse({'success': False, 'message': 'السعر غير صالح'})
+            
+            results = []
+            updated_count = 0
+            
+            for prod_num in product_numbers:
+                product = Product.objects.filter(product_number=prod_num).first()
+                if product:
+                    old_price = product.price
+                    product.price = new_price_val
+                    product.save()
+                    
+                    # سجل في AuditLog
+                    AuditLog.objects.create(
+                        product=product,
+                        product_number=product.product_number,
+                        action='updated',
+                        quantity_change=0,
+                        notes=f'تحديث السعر دفعة واحدة من {old_price} إلى {new_price_val}',
+                        user=request.user.username if request.user.is_authenticated else 'System'
+                    )
+                    
+                    results.append({'product_number': prod_num, 'status': 'success'})
+                    updated_count += 1
+                else:
+                    results.append({'product_number': prod_num, 'status': 'error', 'message': 'المنتج غير موجود'})
+            
+            return JsonResponse({
+                'success': True, 
+                'updated_count': updated_count,
+                'results': results,
+                'message': f'تم تحديث {updated_count} منتج بنجاح'
+            }, json_dumps_params={'ensure_ascii': False})
+            
+        except Exception as e:
+            return JsonResponse({'success': False, 'message': f'خطأ: {str(e)}'}, json_dumps_params={'ensure_ascii': False})
+    
+    return JsonResponse({'success': False, 'message': 'طريقة الطلب غير مسموح بها'}, status=405, json_dumps_params={'ensure_ascii': False})
 
 
 @login_required

@@ -1,4 +1,4 @@
-from django.test import TestCase, Client, RequestFactory
+from django.test import TestCase, Client, RequestFactory, override_settings
 from django.contrib.auth.models import User
 from django.urls import reverse
 from inventory_app.models import Product, Order, Warehouse, Location
@@ -231,6 +231,7 @@ class SystemScenarioTest(TestCase):
         self.assertTrue(response.has_header('Content-Disposition'))
         print("PDF Export View Verified (Status 200, PDF Content-Type")
 
+    @override_settings(DATA_DELETE_PASSWORD='test-delete-password')
     def test_data_deletion_password(self):
         """Test Data Deletion Password Validation"""
         print("\n--- Testing Data Deletion Security ---")
@@ -253,7 +254,7 @@ class SystemScenarioTest(TestCase):
         self.assertEqual(Product.objects.count(), 1)
         
         data_correct = {
-            'password': 'Thepest**1',
+            'password': 'test-delete-password',
             'delete_products': True
         }
         response = self.client.post(url, data_correct, content_type='application/json')
@@ -321,3 +322,120 @@ class SystemScenarioTest(TestCase):
         self.assertFalse(l5.products.exists())
         
         print("Row Compaction Verified: Gaps filled correctly.")
+
+
+class DataDeletionPasswordConfigTests(TestCase):
+    """كلمة مرور الحذف تأتي من الإعدادات فقط، وبدونها يُرفض الحذف."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='tester', password='x-pass-123')
+        self.client.login(username='tester', password='x-pass-123')
+        self.url = reverse('inventory_app:delete_data')
+
+    @override_settings(DATA_DELETE_PASSWORD=None)
+    def test_deletion_rejected_when_password_not_configured(self):
+        Product.objects.create(product_number='KEEP_ME', quantity=1)
+        response = self.client.post(
+            self.url, {'password': 'anything', 'delete_products': True}, content_type='application/json')
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(Product.objects.count(), 1)
+
+    @override_settings(DATA_DELETE_PASSWORD='right-one')
+    def test_old_hardcoded_password_no_longer_works(self):
+        Product.objects.create(product_number='KEEP_ME', quantity=1)
+        response = self.client.post(
+            self.url, {'password': 'old-leaked-password', 'delete_products': True}, content_type='application/json')
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(Product.objects.count(), 1)
+
+
+class RootAdminPasswordTests(TestCase):
+    """ensure_root_admin يقرأ كلمة المرور من الإعدادات ولا يملك قيمة مكتوبة في الكود."""
+
+    def _run_sync(self):
+        from inventory_app.signals import ensure_root_admin
+        ensure_root_admin(sender=None)
+
+    @override_settings(ROOT_ADMIN_PASSWORD='env-root-password')
+    def test_password_comes_from_settings(self):
+        self._run_sync()
+        root = User.objects.get(username='ammar')
+        self.assertTrue(root.check_password('env-root-password'))
+        self.assertFalse(root.check_password('old-leaked-password'))
+        self.assertTrue(root.is_superuser)
+
+    @override_settings(ROOT_ADMIN_PASSWORD=None)
+    def test_new_root_has_unusable_password_when_not_configured(self):
+        from unittest.mock import patch
+        with patch('inventory_app.signals.ROOT_ADMIN_USERNAME', 'fresh-root'):
+            self._run_sync()
+        root = User.objects.get(username='fresh-root')
+        self.assertFalse(root.has_usable_password())
+        self.assertTrue(root.is_superuser)
+
+    @override_settings(ROOT_ADMIN_PASSWORD=None)
+    def test_existing_password_untouched_when_not_configured(self):
+        root, _ = User.objects.get_or_create(username='ammar')
+        root.set_password('keep-this-one')
+        root.save()
+        self._run_sync()
+        root.refresh_from_db()
+        self.assertTrue(root.check_password('keep-this-one'))
+
+
+class ResetSequencesTests(TestCase):
+    def test_runs_reset_statements_when_database_has_sequences(self):
+        from unittest.mock import patch, MagicMock
+        from inventory_app.utils import db_sequences
+        fake = MagicMock()
+        fake.ops.sequence_reset_sql.return_value = ['SELECT 1;', 'SELECT 2;']
+        with patch.object(db_sequences, 'connection', fake):
+            count = db_sequences.reset_sequences()
+        self.assertEqual(count, 2)
+        executed = [c.args[0] for c in fake.cursor.return_value.__enter__.return_value.execute.call_args_list]
+        self.assertEqual(executed, ['SELECT 1;', 'SELECT 2;'])
+
+    def test_noop_when_database_has_no_sequences(self):
+        from unittest.mock import patch, MagicMock
+        from inventory_app.utils import db_sequences
+        fake = MagicMock()
+        fake.ops.sequence_reset_sql.return_value = []
+        with patch.object(db_sequences, 'connection', fake):
+            self.assertEqual(db_sequences.reset_sequences(), 0)
+        fake.cursor.assert_not_called()
+
+
+class InvoiceCompanyDetailsTests(TestCase):
+    """بيانات الشركة على الفاتورة تأتي من الإعدادات فقط، وليست مكتوبة في القوالب."""
+
+    COMPANY = {
+        'name_ar': 'شركة الاختبار', 'address_ar': 'عنوان الاختبار', 'contact_ar': 'جوال: 0500000000',
+        'ids_ar': 'س.ت. 111', 'name_en': 'Test Company', 'address_en': 'Test Address',
+        'contact_en': 'Mobile: 0500000000', 'ids_en': 'C.R. 111',
+    }
+
+    def setUp(self):
+        from inventory_app.models import Invoice
+        from datetime import date
+        self.user = User.objects.create_user(username='inv-tester', password='x-pass-123', is_superuser=True, is_staff=True)
+        self.client.login(username='inv-tester', password='x-pass-123')
+        self.invoice = Invoice.objects.create(invoice_number='T-1', user='inv-tester', invoice_date=date.today())
+
+    def _pages(self):
+        return [self.client.get(reverse('inventory_app:create_invoice')).content.decode(),
+                self.client.get(reverse('inventory_app:view_invoice', args=[self.invoice.id])).content.decode()]
+
+    def test_company_values_come_from_settings(self):
+        with override_settings(COMPANY=self.COMPANY):
+            for html in self._pages():
+                for value in ('شركة الاختبار', 'Test Company', 'عنوان الاختبار', 'C.R. 111'):
+                    self.assertIn(value, html)
+
+    def test_no_company_data_baked_into_templates(self):
+        empty = {key: '' for key in self.COMPANY}
+        with override_settings(COMPANY=empty):
+            for html in self._pages():
+                self.assertNotIn('Test Company', html)
+                # الترويسة فارغة تماماً: لا اسم ولا تفاصيل مكتوبة في القالب
+                self.assertIn('<div class="name-ar"></div>', html)
+                self.assertIn('<div class="name-en"></div>', html)

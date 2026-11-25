@@ -4,6 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token }}">
     <title>استيراد المنتجات من Excel</title>
     <link rel="icon" type="image/svg+xml" href="{% static 'img/favicon.svg' %}">
     <link rel="stylesheet" href="{% static 'css/style.css' %}">
@@ -503,7 +504,23 @@
                         <strong>⚠️ موجودة مسبقاً:</strong> <span id="previewExistsCount" style="color: #f59e0b; font-weight: bold;">0</span>
                     </div>
                     <div>
+                        <strong>📑 تكرار داخل الملف:</strong> <span id="previewDupFileRows" style="color: #dc2626; font-weight: bold;">0</span>
+                    </div>
+                    <div>
                         <strong>❌ أخطاء (لن تُضاف):</strong> <span id="previewErrorCount" style="color: #ef4444; font-weight: bold;">0</span>
+                    </div>
+                </div>
+
+                <div id="previewDupPanels" style="margin-top: 16px; display: grid; gap: 12px;">
+                    <div class="alert alert-warning" id="alreadyInSystemPanel" style="margin-bottom: 0;">
+                        <strong>🔔 أرقام تظهر في الملف ومُسجَّلة بالفعل في النظام:</strong>
+                        <div id="alreadyInSystemList" style="margin-top:10px;line-height:1.7;word-break:break-word;">—</div>
+                        <small style="display:block;margin-top:8px;opacity:.9;">وفق خيار «معالجة المنتجات الموجودة» أعلاه سيُطبَّق تخطّي أو تحديث أو استبدال الكمية.</small>
+                    </div>
+                    <div class="alert alert-error" id="duplicateInFilePanel" style="margin-bottom: 0;">
+                        <strong>📑 أرقام مكرَّرة أكثر من مرة في نفس ملف Excel:</strong>
+                        <div id="duplicateInFileList" style="margin-top:10px;line-height:1.7;word-break:break-word;">—</div>
+                        <small style="display:block;margin-top:8px;opacity:.9;">استخدم زر «حذف من المعاينة» لتفادي استيراد نفس الرقم أكثر من مرة.</small>
                     </div>
                 </div>
 
@@ -523,6 +540,7 @@
                                     <th>الأماكن</th>
                                     <th>تاريخ الإضافة</th>
                                     <th>الحالة</th>
+                                    <th style="white-space:nowrap;">حذف</th>
                                 </tr>
                             </thead>
                             <tbody id="previewDataBody"></tbody>
@@ -562,9 +580,48 @@
     </div>
 
     <script>
+        function getCsrfToken() {
+            const m = document.querySelector('meta[name="csrf-token"]');
+            if (m && m.getAttribute('content')) return m.getAttribute('content');
+            const inp = document.querySelector('[name=csrfmiddlewaretoken]');
+            return inp ? inp.value : '';
+        }
+        async function readJsonFromFetch(response) {
+            const raw = await response.text();
+            const ct = (response.headers.get('content-type') || '').toLowerCase();
+            if (ct.includes('application/json')) {
+                try {
+                    return JSON.parse(raw);
+                } catch (e) {
+                    throw new Error('استجابة الخادم ليست JSON صالحة.');
+                }
+            }
+            const t = raw.trimStart();
+            if (t.startsWith('<!') || t.includes('<!DOCTYPE')) {
+                if (response.status === 403) {
+                    throw new Error('فشل التحقق الأمني (الجلسة أو CSRF). حدّث الصفحة بالكامل (Ctrl+F5) ثم أعد المحاولة.');
+                }
+                if (response.status === 401) {
+                    throw new Error('انتهت الجلسة. سجّل الدخول من جديد.');
+                }
+                throw new Error('الخادم أرجع صفحة HTML بدل البيانات. حدّث الصفحة أو تحقق من تسجيل الدخول.');
+            }
+            throw new Error((raw && raw.slice(0, 200)) || ('HTTP ' + response.status));
+        }
+
         let excelHeaders       = [];
         let excelData          = [];
         let previewDataGlobal  = [];
+        (function attachPreviewRemoveDelegation() {
+            const tb = document.getElementById('previewDataBody');
+            if (!tb) return;
+            tb.addEventListener('click', function previewBodyDelegatedClick(e) {
+                const btn = e.target.closest('button.preview-row-remove');
+                if (!btn || !tb.contains(btn)) return;
+                removePreviewExcelRow(parseInt(btn.getAttribute('data-row'), 10));
+            });
+        })();
+
         let detectedMapping    = {};   // الكشف التلقائي للأعمدة
         let pendingPreviewData = null; // حفظ بيانات المعاينة مؤقتاً
         let pendingNewContainers = [];
@@ -608,11 +665,20 @@
             fetch('{% url "inventory_app:upload_excel_file" %}', {
                 method: 'POST',
                 body: formData,
-                headers: { 'X-CSRFToken': '{{ csrf_token }}' }
+                credentials: 'same-origin',
+                headers: {
+                    'X-CSRFToken': getCsrfToken(),
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'application/json',
+                }
             })
-            .then(r => r.json())
-            .then(data => {
+            .then(async (r) => {
+                const data = await readJsonFromFetch(r);
                 document.getElementById('loading').classList.add('hidden');
+                if (!r.ok) {
+                    alert('خطأ: ' + (data.error || ('HTTP ' + r.status)));
+                    return;
+                }
                 if (data.success) {
                     excelHeaders    = data.headers;
                     excelData       = data.data;
@@ -740,17 +806,26 @@
 
             fetch('{% url "inventory_app:preview_excel_data" %}', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': '{{ csrf_token }}' },
+                credentials: 'same-origin',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': getCsrfToken(),
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'application/json',
+                },
                 body: JSON.stringify({ column_mapping: buildColumnMapping() })
             })
-            .then(r => r.json())
-            .then(data => {
+            .then(async (r) => {
+                const data = await readJsonFromFetch(r);
                 document.getElementById('loading').classList.add('hidden');
+                if (!r.ok) {
+                    alert('خطأ: ' + (data.error || ('HTTP ' + r.status)));
+                    return;
+                }
                 if (data.success) {
                     const pd = data.preview || data.data;
                     if (!Array.isArray(pd)) { alert('خطأ: البيانات المستلمة غير صحيحة'); return; }
 
-                    // هل هناك حاويات جديدة؟
                     if (data.new_containers && data.new_containers.length > 0) {
                         showNewContainersStep(data.new_containers, pd);
                     } else {
@@ -765,25 +840,76 @@
             .catch(err => { document.getElementById('loading').classList.add('hidden'); alert('خطأ: ' + err.message); });
         }
 
-        function displayFinalPreview(preview) {
-            if (!preview || !Array.isArray(preview) || preview.length === 0) {
-                alert('لا توجد بيانات للمعاينة'); return;
-            }
-            previewDataGlobal = preview;
+        function sanitizePreviewPn(item) {
+            const pn = (item.product_number != null ? String(item.product_number) : '').trim();
+            if (!pn || pn === 'فارغ' || pn === 'N/A') return '';
+            return pn;
+        }
 
+        /** إعادة احتساب التكرارات داخل المعاينة ولوحة «موجود في النظام» بعد أي حذف صفوف */
+        function recomputeDuplicateAndSystemPanels() {
+            const inSystem = [...new Set(
+                previewDataGlobal.filter(r => r.status === 'exists').map(r => sanitizePreviewPn(r)).filter(Boolean)
+            )].sort((a, b) => a.localeCompare(b, 'ar'));
+
+            const byPn = {};
+            previewDataGlobal.forEach(r => {
+                const pn = sanitizePreviewPn(r);
+                if (!pn) return;
+                byPn[pn] = (byPn[pn] || 0) + 1;
+            });
+            const dupNums = Object.keys(byPn).filter(k => byPn[k] > 1).sort((a, b) => a.localeCompare(b, 'ar'));
+
+            previewDataGlobal.forEach(r => {
+                const pn = sanitizePreviewPn(r);
+                r.duplicate_in_file = !!(pn && byPn[pn] > 1);
+                r.file_duplicate_count = pn ? byPn[pn] : 0;
+            });
+
+            document.getElementById('alreadyInSystemList').textContent = inSystem.length
+                ? inSystem.join(' ، ')
+                : '— لا توجد مطابقة مع منتجات مسجَّلة بالنظام (ضمن الصفوف المعروضة). —';
+
+            document.getElementById('duplicateInFileList').textContent = dupNums.length
+                ? dupNums.join(' ، ')
+                : '— لا يوجد رقم منتج متكرَّر أكثر من مرة في المعاينة الحالية. —';
+
+            document.getElementById('previewDupFileRows').textContent =
+                previewDataGlobal.filter(r => r.duplicate_in_file).length;
+        }
+
+        function removePreviewExcelRow(excelRowNum) {
+            if (!confirm('حذف هذا الصف من المعاينة — لن يُستورد مع «تأكيد وإضافة المنتجات». أكمل؟')) return;
+            previewDataGlobal = previewDataGlobal.filter(r => r.row !== excelRowNum);
+            refreshPreviewStepView();
+        }
+
+        function refreshPreviewStepView() {
+            recomputeDuplicateAndSystemPanels();
+            renderPreviewDataTableRows();
+            const newCount = previewDataGlobal.filter(i => i.status === 'new').length;
+            const existsCount = previewDataGlobal.filter(i => i.status === 'exists').length;
+            const errorCount = previewDataGlobal.filter(i => i.status === 'error').length;
+            document.getElementById('previewTotalRows').textContent = previewDataGlobal.length;
+            document.getElementById('previewNewCount').textContent = newCount;
+            document.getElementById('previewExistsCount').textContent = existsCount;
+            document.getElementById('previewErrorCount').textContent = errorCount;
+        }
+
+        function renderPreviewDataTableRows() {
             const tbody = document.getElementById('previewDataBody');
             tbody.innerHTML = '';
-            let newCount = 0, existsCount = 0, errorCount = 0;
 
-            preview.forEach((item, index) => {
-                if      (item.status === 'new')    newCount++;
-                else if (item.status === 'exists') existsCount++;
-                else if (item.status === 'error')  errorCount++;
-
+            previewDataGlobal.forEach((item) => {
                 const row = document.createElement('tr');
-                row.setAttribute('data-row-index', index);
+                row.setAttribute('data-excel-row', item.row);
 
                 let statusBadge = '', rowStyle = '';
+                /* شريط أحمر بارز على يمين الصف للتكرار داخل ملف Excel (البرتقالي/الذهبي للصف «موجود في النظام» من الخلفية) */
+                let dupBorder = '';
+                if (item.duplicate_in_file) {
+                    dupBorder = 'box-shadow: inset -6px 0 0 #dc2626;';
+                }
                 if (item.status === 'new') {
                     statusBadge = '<span style="background:#10b981;color:white;padding:4px 8px;border-radius:4px;font-size:0.85rem;">✓ جديد</span>';
                     rowStyle = 'background:#f0fdf4;';
@@ -795,34 +921,55 @@
                     rowStyle = 'background:#fef2f2;';
                 }
 
-                // عرض الصورة كـ thumbnail إذا وجدت
+                const dupCt = typeof item.file_duplicate_count === 'number' ? item.file_duplicate_count : 0;
+                const dupBadge = item.duplicate_in_file
+                    ? `<div style="font-size:0.78rem;color:#b91c1c;font-weight:600;margin-top:4px;">تكرار داخل الملف (${dupCt}x)</div>`
+                    : '';
+
                 const imgCell = item.image_url
-                    ? `<img src="${item.image_url}" style="height:36px;border-radius:4px;" onerror="this.style.display='none'">`
+                    ? `<img src="${item.image_url.replace(/"/g, '&quot;')}" style="height:36px;border-radius:4px;" onerror="this.style.display='none'">`
                     : '<span style="color:#9ca3af;">-</span>';
 
-                row.style.cssText = rowStyle;
+                row.style.cssText = rowStyle + dupBorder;
                 row.innerHTML = `
                     <td style="color:#6b7280;font-size:0.85rem;">${item.row}</td>
-                    <td><strong style="color:#667eea;">${item.product_number || '-'}</strong></td>
-                    <td>${item.name || '-'}</td>
+                    <td><strong style="color:#667eea;">${escapeHtml(item.product_number || '-')}</strong></td>
+                    <td>${escapeHtml(item.name || '-')}</td>
                     <td style="text-align:center;">${imgCell}</td>
-                    <td>${item.price !== undefined && item.price !== null && item.price !== '' ? item.price : '-'}</td>
-                    <td>${item.container_name || '<span style="color:#9ca3af;">-</span>'}</td>
-                    <td><strong>${item.total_quantity}</strong></td>
-                    <td>${item.location || '<span style="color:#9ca3af;">-</span>'}</td>
-                    <td>${item.created_at || '<span style="color:#9ca3af;">-</span>'}</td>
+                    <td>${item.price !== undefined && item.price !== null && item.price !== '' ? escapeHtml(String(item.price)) : '-'}</td>
+                    <td>${item.container_name ? escapeHtml(String(item.container_name)) : '<span style="color:#9ca3af;">-</span>'}</td>
+                    <td><strong>${escapeHtml(String(item.total_quantity ?? ''))}</strong></td>
+                    <td>${item.location ? escapeHtml(String(item.location)) : '<span style="color:#9ca3af;">-</span>'}</td>
+                    <td>${item.created_at ? escapeHtml(String(item.created_at)) : '<span style="color:#9ca3af;">-</span>'}</td>
                     <td>
                         ${statusBadge}
-                        <div style="font-size:0.8rem;color:#6c757d;margin-top:4px;">${item.message || ''}</div>
+                        <div style="font-size:0.8rem;color:#6c757d;margin-top:4px;">${escapeHtml(item.message || '')}</div>
+                        ${dupBadge}
+                    </td>
+                    <td style="vertical-align:middle;text-align:center;">
+                        <button type="button" class="btn btn-secondary preview-row-remove" data-row="${item.row}"
+                            title="استبعاد هذا الصف من الاستيراد"
+                            style="padding:6px 10px;font-size:0.85rem;">🗑 حذف</button>
                     </td>
                 `;
                 tbody.appendChild(row);
             });
+        }
 
-            document.getElementById('previewTotalRows').textContent  = preview.length;
-            document.getElementById('previewNewCount').textContent   = newCount;
-            document.getElementById('previewExistsCount').textContent = existsCount;
-            document.getElementById('previewErrorCount').textContent  = errorCount;
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        function displayFinalPreview(preview) {
+            if (!preview || !Array.isArray(preview) || preview.length === 0) {
+                alert('لا توجد بيانات للمعاينة'); return;
+            }
+            previewDataGlobal = preview.slice();
+            refreshPreviewStepView();
         }
 
         function backToMapping() {
@@ -841,16 +988,26 @@
 
             fetch('{% url "inventory_app:process_excel_data" %}', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': '{{ csrf_token }}' },
+                credentials: 'same-origin',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': getCsrfToken(),
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'application/json',
+                },
                 body: JSON.stringify({
                     column_mapping: buildColumnMapping(),
                     conflict_resolution: conflictResolution,
                     edited_data: previewDataGlobal
                 })
             })
-            .then(r => r.json())
-            .then(data => {
+            .then(async (r) => {
+                const data = await readJsonFromFetch(r);
                 document.getElementById('loading').classList.add('hidden');
+                if (!r.ok) {
+                    alert('خطأ: ' + (data.error || ('HTTP ' + r.status)));
+                    return;
+                }
                 if (data.success) displayResults(data.results);
                 else alert('خطأ: ' + (data.error || 'فشلت المعالجة'));
             })
@@ -920,7 +1077,6 @@
             const btn  = document.getElementById('createContainersBtn');
             btn.disabled = true;
             btn.textContent = '⏳ جاري الإنشاء...';
-            const csrf = '{{ csrf_token }}';
             const errors = [];
 
             for (let i = 0; i < pendingNewContainers.length; i++) {
@@ -931,10 +1087,16 @@
                 try {
                     const r = await fetch('/api/container/add/', {
                         method: 'POST',
-                        headers: { 'X-CSRFToken': csrf, 'Content-Type': 'application/x-www-form-urlencoded' },
+                        credentials: 'same-origin',
+                        headers: {
+                            'X-CSRFToken': getCsrfToken(),
+                            'X-Requested-With': 'XMLHttpRequest',
+                            'Accept': 'application/json',
+                            'Content-Type': 'application/x-www-form-urlencoded'
+                        },
                         body: new URLSearchParams({ name, description: desc, color })
                     });
-                    const d = await r.json();
+                    const d = await readJsonFromFetch(r);
                     if (!d.success) errors.push(`${name}: ${d.error}`);
                 } catch (e) {
                     errors.push(`${name}: ${e.message}`);

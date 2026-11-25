@@ -44,6 +44,9 @@ PY
 echo "Running database migrations..."
 python manage.py migrate --noinput
 
+# نقل أي صور قديمة على القرص إلى قاعدة البيانات (آمن للتكرار)
+python manage.py import_media_to_db || true
+
 # جمع الملفات الثابتة
 python manage.py collectstatic --noinput --clear 2>/dev/null || true
 

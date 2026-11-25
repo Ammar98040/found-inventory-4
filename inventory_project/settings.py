@@ -23,7 +23,9 @@ SECRET_KEY = config('SECRET_KEY', default='dev-secret-key-change-this')
 DEBUG = config('DEBUG', default=True, cast=bool)
 
 # ALLOWED_HOSTS - يتم تحميلها من ملف .env
-ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='127.0.0.1,localhost,0.0.0.0,inventory.qrtably.com').split(',')
+# يجب ضبط ALLOWED_HOSTS في الإنتاج (اسم النطاق و/أو IP السيرفر)، ولا توجد نطاقات مكتوبة في الكود
+_hosts = config('ALLOWED_HOSTS', default='127.0.0.1,localhost,0.0.0.0').split(',')
+ALLOWED_HOSTS = [h.strip() for h in _hosts if h.strip()]
 
 # إعدادات CSRF - يمكن إضافة النطاقات عبر CSRF_TRUSTED_ORIGINS في .env
 _origins = config('CSRF_TRUSTED_ORIGINS', default='').split(',')
@@ -31,7 +33,6 @@ CSRF_TRUSTED_ORIGINS = [o.strip() for o in _origins if o.strip()] or [
     'http://127.0.0.1:8000', 'http://127.0.0.1:8001',
     'http://localhost:8000', 'http://localhost:8001',
     'http://0.0.0.0:8000', 'http://0.0.0.0:8001',
-    'https://inventory.qrtably.com',
 ]
 
 # إعدادات تسجيل الدخول
@@ -77,6 +78,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'inventory_app.context_processors.company',
             ],
         },
     },
@@ -170,11 +172,11 @@ STATIC_URL = '/static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
-# WhiteNoise storage for automatic compression (Django 4.2+ modern STORAGES API).
-# ملاحظة: نستخدم نسخة بدون manifest لتفادي أي فشل في الملفات الثابتة عند النشر.
+# التخزين: ملفات الرفع (صور المنتجات) داخل قاعدة البيانات، والملفات الثابتة عبر WhiteNoise.
+# بهذا لا تحتاج الصور إلى Volume أو أي مجلد خارجي، وتبقى مع قاعدة PostgreSQL.
 STORAGES = {
     'default': {
-        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        'BACKEND': 'inventory_app.storage.DatabaseStorage',
     },
     'staticfiles': {
         'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
@@ -182,6 +184,7 @@ STORAGES = {
 }
 
 MEDIA_URL = '/uploads/'
+# MEDIA_ROOT مجلد قديم يُقرأ منه فقط لنقل أي صور موجودة عليه إلى قاعدة البيانات تلقائياً
 MEDIA_ROOT = BASE_DIR / 'media'
 
 # Ensure media directories exist
@@ -224,9 +227,9 @@ DATABASES['default']['ATOMIC_REQUESTS'] = True
 # إعدادات الأمان للإنتاج
 # يتم تعطيل إعادة توجيه SSL لأن السيرفر (Nginx/Traefik) يقوم بذلك بالفعل
 # وهذا يمنع مشكلة إعادة التوجيه المتكررة (Too many redirects)
-SECURE_SSL_REDIRECT = config('SECURE_SSL_REDIRECT', default=False, cast=bool)
-SESSION_COOKIE_SECURE = config('SESSION_COOKIE_SECURE', default=False, cast=bool)
-CSRF_COOKIE_SECURE = config('CSRF_COOKIE_SECURE', default=False, cast=bool)
+SECURE_SSL_REDIRECT = False
+SESSION_COOKIE_SECURE = False
+CSRF_COOKIE_SECURE = False
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = 'DENY'
@@ -252,6 +255,12 @@ PASSWORD_RESET_TIMEOUT = 3600  # ساعة واحدة
 
 # كلمة مرور تصفير الكميات (اختيارية - تُحمّل من .env)
 RESET_PASSWORD = config('RESET_PASSWORD', default=None)
+
+# كلمات مرور حساسة: تُقرأ من متغيرات البيئة فقط ولا تُكتب في الكود أبداً
+# ROOT_ADMIN_PASSWORD: كلمة مرور المستخدم الجذر 'ammar' (تُطبَّق عند كل migrate)
+# DATA_DELETE_PASSWORD: كلمة مرور صفحة حذف البيانات (إن لم تُضبط تُرفض عملية الحذف)
+ROOT_ADMIN_PASSWORD = config('ROOT_ADMIN_PASSWORD', default=None)
+DATA_DELETE_PASSWORD = config('DATA_DELETE_PASSWORD', default=None)
 
 # Rate limiting settings
 RATELIMIT_ENABLE = config('RATELIMIT_ENABLE', default=True, cast=bool)
@@ -372,3 +381,15 @@ LOGGING = {
 LOGS_DIR = BASE_DIR / 'logs'
 if not os.path.exists(LOGS_DIR):
     os.makedirs(LOGS_DIR)
+
+# بيانات الشركة المطبوعة على الفواتير: تُضبط من متغيرات البيئة ولا تُكتب في الكود
+COMPANY = {
+    'name_ar': config('COMPANY_NAME_AR', default=''),
+    'address_ar': config('COMPANY_ADDRESS_AR', default=''),
+    'contact_ar': config('COMPANY_CONTACT_AR', default=''),
+    'ids_ar': config('COMPANY_IDS_AR', default=''),
+    'name_en': config('COMPANY_NAME_EN', default=''),
+    'address_en': config('COMPANY_ADDRESS_EN', default=''),
+    'contact_en': config('COMPANY_CONTACT_EN', default=''),
+    'ids_en': config('COMPANY_IDS_EN', default=''),
+}
