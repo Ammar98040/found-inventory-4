@@ -33,60 +33,62 @@ class SystemScenarioTest(TestCase):
             print(f"Testing {url}: Status {response.status_code}")
             self.assertEqual(response.status_code, 200, f"Failed to load {page_name}")
 
-    def test_excel_import_optional_fields(self):
-        """Test Excel Import with Optional Name and Category"""
-        print("\n--- Testing Excel Import (Optional Fields) ---")
-        
-        # Mock Session Data
-        session_data = {
-            'headers': ['Model', 'Qty', 'Name', 'Category'],
-            'data': [
-                ['M1', 10, 'Test Name', 'Test Cat'],
-                ['M2', 20, None, None] # Should use defaults
-            ]
-        }
-        
-        # Payload with mapping
-        payload = {
-            'column_mapping': {
-                'product_number': 0,
-                'total_quantity': 1,
-                'name': 2,
-                'category': 3,
-                'final_model': None, # Optional not used
-            },
-            'conflict_resolution': 'skip'
-        }
-        
-        # Create Request
+    def _run_excel_import(self, headers, rows, mapping, conflict='skip'):
+        """يشغّل process_excel_data بجلسة تحتوي بيانات Excel ويرجع الاستجابة كقاموس."""
         request = self.factory.post(
             reverse('inventory_app:process_excel_data'),
-            data=json.dumps(payload),
-            content_type='application/json'
+            data=json.dumps({'column_mapping': mapping, 'conflict_resolution': conflict}),
+            content_type='application/json',
         )
         request.user = self.user
-        request.session = {'excel_data': session_data}
-        
-        # Execute View
+        request.session = {'excel_data': {'headers': headers, 'data': rows}}
         response = process_excel_data(request)
-        response_data = json.loads(response.content)
-        
-        # Verify Success
-        self.assertTrue(response_data.get('success'), "Excel processing failed")
-        
-        # Verify Product 1 (With Name/Cat)
+        return response.status_code, json.loads(response.content)
+
+    def test_excel_import_optional_columns_and_required_name(self):
+        """الأعمدة الاختيارية (السعر، الحاوية) تُطبَّق، والصف بدون اسم يُرفض مع رسالة خطأ."""
+        print("\n--- Testing Excel Import (Optional Columns) ---")
+        headers = ['Model', 'Qty', 'Name', 'Price', 'Container']
+        rows = [
+            ['M1', 10, 'Test Name', '12.5', 'Box A'],
+            ['M2', 20, None, None, None],  # بلا اسم: الاسم مطلوب في الاستيراد الحالي
+        ]
+        mapping = {'product_number': 0, 'total_quantity': 1, 'name': 2, 'price': 3, 'container': 4}
+
+        status, body = self._run_excel_import(headers, rows, mapping)
+
+        self.assertEqual(status, 200)
+        self.assertTrue(body.get('success'), body)
+        self.assertEqual(body['results']['added'], 1)
+        self.assertEqual(len(body['results']['errors']), 1)
         p1 = Product.objects.get(product_number='M1')
-        self.assertEqual(p1.name, 'Test Name')
-        self.assertEqual(p1.category, 'Test Cat')
-        self.assertEqual(p1.quantity, 10)
-        
-        # Verify Product 2 (Without Name/Cat)
-        p2 = Product.objects.get(product_number='M2')
-        # Logic says name falls back to product_number if empty
-        self.assertEqual(p2.name, 'M2') 
-        self.assertIsNone(p2.category)
-        self.assertEqual(p2.quantity, 20)
-        print("Excel Import Logic Verified: Optional fields working correctly.")
+        self.assertEqual((p1.name, p1.quantity, str(p1.price)), ('Test Name', 10, '12.50'))
+        self.assertEqual(p1.container.name, 'Box A')
+        self.assertIsNone(p1.category)  # الفئة ليست جزءاً من الاستيراد
+        self.assertFalse(Product.objects.filter(product_number='M2').exists())
+
+    def test_excel_import_conflict_resolution_and_missing_required_mapping(self):
+        """السلوك عند وجود منتج مسبقاً (skip/update/replace) ورفض الطلب إن نقص عمود مطلوب."""
+        headers = ['Model', 'Qty', 'Name']
+        rows = [['M1', 10, 'First']]
+        mapping = {'product_number': 0, 'total_quantity': 1, 'name': 2}
+        self._run_excel_import(headers, rows, mapping)
+        self.assertEqual(Product.objects.get(product_number='M1').quantity, 10)
+
+        _, skipped = self._run_excel_import(headers, rows, mapping, conflict='skip')
+        self.assertEqual(skipped['results']['skipped'], 1)
+        self.assertEqual(Product.objects.get(product_number='M1').quantity, 10)
+
+        _, updated = self._run_excel_import(headers, rows, mapping, conflict='update')
+        self.assertEqual(updated['results']['updated'], 1)
+        self.assertEqual(Product.objects.get(product_number='M1').quantity, 20)
+
+        self._run_excel_import(headers, rows, mapping, conflict='replace')
+        self.assertEqual(Product.objects.get(product_number='M1').quantity, 10)
+
+        status, body = self._run_excel_import(headers, rows, {'product_number': 0, 'total_quantity': 1})
+        self.assertEqual(status, 400)
+        self.assertIn('name', body['error'])
 
     def test_strict_product_search(self):
         """Test Strict Product Number Search (No Partial Matching for Numbers)"""
