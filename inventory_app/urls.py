@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views
+from . import views, product_images
 
 app_name = 'inventory_app'
 
@@ -52,8 +52,14 @@ urlpatterns = [
     path('api/preview-excel/', views.preview_excel_data, name='preview_excel_data'),
     path('api/process-excel/', views.process_excel_data, name='process_excel_data'),
     
+    # رفع صور المنتجات جماعياً وربطها تلقائياً برقم الصنف
+    path('products/images/', product_images.product_images_page, name='product_images'),
+    path('api/product-images/analyze/', product_images.analyze_product_image, name='product_images_analyze'),
+    path('api/product-images/lookup/', product_images.lookup_product, name='product_images_lookup'),
+    path('api/product-images/apply/', product_images.apply_product_image, name='product_images_apply'),
+
     # إدارة المستودعات
-    path('warehouses/', views.warehouses_list, name='warehouses_list'),
+    path('warehouses/',views.warehouses_list, name='warehouses_list'),
     path('warehouses/<int:warehouse_id>/', views.warehouse_detail, name='warehouse_detail'),
     
     # إدارة الأماكن

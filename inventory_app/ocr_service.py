@@ -6,6 +6,16 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# نماذج Gemini بترتيب المحاولة (تُستخدم أيضاً في قراءة أرقام الأصناف من الصور)
+GEMINI_MODELS = (
+    'gemini-2.0-flash-exp',
+    'gemini-flash-latest',
+    'gemini-1.5-flash',
+    'gemini-1.5-pro',
+    'gemini-2.0-flash',
+)
+
+
 def configure_genai():
     """Configure the Google Generative AI with the API key."""
     # المفتاح يُقرأ من متغير البيئة GEMINI_API_KEY فقط ولا توجد قيمة افتراضية في الكود
