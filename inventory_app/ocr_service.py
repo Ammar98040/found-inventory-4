@@ -6,14 +6,18 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# نماذج Gemini بترتيب المحاولة (تُستخدم أيضاً في قراءة أرقام الأصناف من الصور)
-GEMINI_MODELS = (
-    'gemini-2.0-flash-exp',
-    'gemini-flash-latest',
-    'gemini-1.5-flash',
-    'gemini-1.5-pro',
-    'gemini-2.0-flash',
-)
+DEFAULT_GEMINI_MODELS = 'gemini-flash-latest'
+
+
+def gemini_models():
+    """نماذج Gemini بترتيب المحاولة لقراءة أرقام الأصناف من الصور.
+
+    الافتراضي هو الاسم المستعار gemini-flash-latest (يتبع أحدث نموذج Flash). النماذج
+    القديمة (1.5 و2.0) أوقفتها Google، لذا يمكن تغيير القائمة من لوحة الاستضافة بدون تعديل
+    الكود: GEMINI_MODELS=اسم1,اسم2
+    """
+    raw = config('GEMINI_MODELS', default=DEFAULT_GEMINI_MODELS)
+    return tuple(name.strip() for name in raw.split(',') if name.strip())
 
 
 def configure_genai():

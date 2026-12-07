@@ -1,6 +1,7 @@
 """اختبارات رفع صور المنتجات جماعياً وربطها تلقائياً برقم الصنف."""
 import io
 import json
+import os
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -10,6 +11,7 @@ from django.urls import reverse
 from PIL import Image
 
 from inventory_app.models import Product
+from inventory_app.ocr_service import gemini_models
 from inventory_app.product_images import (
     compress_image,
     find_product,
@@ -25,6 +27,17 @@ def make_image_bytes(size=(2400, 1800), color=(200, 30, 30), fmt='JPEG'):
 
 def make_upload(name='a.jpg', **kwargs):
     return SimpleUploadedFile(name, make_image_bytes(**kwargs), content_type='image/jpeg')
+
+
+class GeminiModelsConfigTest(TestCase):
+    def test_default_uses_latest_flash_alias_only(self):
+        with patch.dict('os.environ', {}, clear=False):
+            os.environ.pop('GEMINI_MODELS', None)
+            self.assertEqual(gemini_models(), ('gemini-flash-latest',))
+
+    def test_env_override_is_split_and_trimmed(self):
+        with patch.dict('os.environ', {'GEMINI_MODELS': ' model-a , model-b ,,'}):
+            self.assertEqual(gemini_models(), ('model-a', 'model-b'))
 
 
 class NormalizeProductNumberTest(TestCase):

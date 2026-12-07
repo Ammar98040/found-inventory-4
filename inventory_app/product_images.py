@@ -20,7 +20,7 @@ from PIL import Image, ImageOps
 
 from .decorators import staff_required
 from .models import Product
-from .ocr_service import GEMINI_MODELS, configure_genai
+from .ocr_service import configure_genai, gemini_models
 
 try:
     from django_ratelimit.decorators import ratelimit
@@ -127,7 +127,7 @@ def read_item_number(image_bytes, mime_type='image/jpeg'):
     if not configure_genai():
         raise RuntimeError('GEMINI_API_KEY is not configured')
     last_error = None
-    for model_name in GEMINI_MODELS:
+    for model_name in gemini_models():
         try:
             model = genai.GenerativeModel(model_name)
             response = model.generate_content(
