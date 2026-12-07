@@ -752,6 +752,7 @@
                         <a href="{% url 'inventory_app:export_products_pdf' %}" class="btn btn--sm" target="_blank" style="background: #334155; color: white;">🧾 تصدير PDF</a>
                         <a href="{% url 'inventory_app:export_products_excel' %}" class="btn btn--sm" style="background: #0ea5e9; color: white;">📥 تصدير Excel</a>
                         <a href="{% url 'inventory_app:import_products_excel' %}" class="btn btn--sm" style="background: #22c55e; color: white;">📤 استيراد من Excel</a>
+                        <a href="{% url 'inventory_app:product_images' %}" class="btn btn--sm" style="background: #db2777; color: white;">🖼️ رفع الصور</a>
                         <a href="{% url 'inventory_app:container_list' %}" class="btn btn--sm" style="background: #6366f1; color: white;">📋 إدارة الحاويات</a>
                         {% if not show_all %}
                         <a href="{% url 'inventory_app:products_list' %}?view=all{% if search %}&amp;search={{ search|urlencode }}{% endif %}{% if selected_container %}&amp;container={{ selected_container.id }}{% endif %}" class="btn btn--sm" style="background: #0f766e; color: white;">📋 عرض الكل</a>
@@ -784,6 +785,7 @@
                              <a href="{% url 'inventory_app:export_products_pdf' %}" target="_blank">🧾 تصدير PDF</a>
                             <a href="{% url 'inventory_app:export_products_excel' %}">📥 تصدير Excel</a>
                             <a href="{% url 'inventory_app:import_products_excel' %}">📤 استيراد من Excel</a>
+                            <a href="{% url 'inventory_app:product_images' %}">🖼️ رفع الصور</a>
                             <a href="{% url 'inventory_app:container_list' %}">📋 إدارة الحاويات</a>
                             {% if not show_all %}
                             <a href="{% url 'inventory_app:products_list' %}?view=all{% if search %}&amp;search={{ search|urlencode }}{% endif %}{% if selected_container %}&amp;container={{ selected_container.id }}{% endif %}">📋 عرض القائمة كاملة</a>

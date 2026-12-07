@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}رفع صور المنتجات{% endblock %}
+{% block page_title %}رفع صور المنتجات{% endblock %}
+
+{% block extra_styles %}
+<style>
+    .pi-intro { color: #555; margin-bottom: 16px; line-height: 1.9; }
+    .pi-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+    .pi-btn { padding: 8px 16px; border: 0; border-radius: 8px; background: #2f7d5b; color: #fff; cursor: pointer; font-size: .95rem; }
+    .pi-btn.is-secondary { background: #e9e4d8; color: #333; }
+    .pi-btn:disabled { opacity: .5; cursor: not-allowed; }
+    .pi-btn:focus-visible, .pi-input:focus-visible, .pi-filter:focus-visible { outline: 3px solid #8a6d2f; outline-offset: 2px; }
+    .pi-drop { border: 2px dashed #b9a98a; border-radius: 12px; padding: 22px; text-align: center; background: #fbf8f1; margin-bottom: 14px; }
+    .pi-drop.is-over { background: #f3ead6; border-color: #8a6d2f; }
+    .pi-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .pi-chip { padding: 4px 12px; border-radius: 99px; background: #eee; font-size: .88rem; }
+    .pi-chip.ok { background: #e3f4ec; color: #1d6b4a; }
+    .pi-chip.bad { background: #fde8e6; color: #b3261e; }
+    .pi-filter { border: 1px solid #d8d0bd; background: #fff; border-radius: 99px; padding: 4px 12px; cursor: pointer; }
+    .pi-filter.is-active { background: #2f7d5b; color: #fff; border-color: #2f7d5b; }
+    .pi-table-wrap { overflow-x: auto; }
+    .pi-table { width: 100%; border-collapse: collapse; background: #fff; }
+    .pi-table th { text-align: right; padding: 10px; background: #f5f1e6; position: sticky; top: 0; z-index: 1; }
+    .pi-table td { padding: 10px; border-bottom: 1px solid #eee; vertical-align: middle; }
+    .pi-table .pi-idx { width: 44px; color: #888; text-align: center; }
+    .pi-thumb { width: 230px; height: 150px; object-fit: contain; background: #f4f1ea; border-radius: 8px; cursor: zoom-in; display: block; }
+    .pi-ph { width: 230px; height: 150px; background: #eee; border-radius: 8px; }
+    .pi-input { width: 100%; min-width: 150px; padding: 10px 12px; font-size: 1.15rem; border: 2px solid #cfc8b4; border-radius: 8px; direction: ltr; text-align: center; }
+    .pi-input.ok { border-color: #2f7d5b; background: #f2faf6; }
+    .pi-input.bad { border-color: #b3261e; background: #fff6f5; }
+    .pi-status { font-size: .95rem; line-height: 1.6; }
+    .pi-status.ok { color: #1d6b4a; }
+    .pi-status.bad { color: #b3261e; }
+    .pi-status.warn { color: #8a5a00; }
+    .pi-status.muted { color: #999; }
+    .pi-replace { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+    .pi-current { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; vertical-align: middle; }
+    tr.is-hidden { display: none; }
+    .pi-actions { position: sticky; bottom: 0; background: #fff; border-top: 1px solid #e3ddd0; padding: 12px 0; margin-top: 16px;
+        display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .pi-result { padding: 12px 14px; border-radius: 10px; background: #f2faf6; border: 1px solid #2f7d5b; margin-top: 12px; }
+    .pi-lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: flex; align-items: center; justify-content: center; z-index: 9999; }
+    .pi-lightbox[hidden] { display: none; }
+    .pi-lightbox img { max-width: 94vw; max-height: 92vh; border-radius: 8px; background: #fff; }
+    @media (max-width: 700px) { .pi-thumb, .pi-ph { width: 150px; height: 110px; } }
+</style>
+{% endblock %}
+
+{% block content %}
+<p class="pi-intro">
+    ارفع الصور كلها، ثم اكتب بجانب كل صورة <strong>رقم الصنف</strong> المكتوب عليها.
+    يتحقق النظام فوراً هل الرقم موجود في بياناتك (✔ مطابق أو ✖ غير موجود). لكل منتج صورة واحدة فقط.
+    اضغط على الصورة لتكبيرها، وبعد كتابة الرقم اضغط Enter للانتقال إلى الصورة التالية.
+</p>
+
+{% csrf_token %}
+<div id="pi-drop" class="pi-drop">اسحب الصور هنا، أو استخدم الأزرار أدناه</div>
+<div class="pi-toolbar">
+    <button type="button" class="pi-btn" id="pi-pick-files">اختيار صور</button>
+    <button type="button" class="pi-btn is-secondary" id="pi-pick-folder">اختيار مجلد</button>
+    <span id="pi-load-state" class="pi-status muted" aria-live="polite">جارٍ تحميل أرقام المنتجات…</span>
+</div>
+<input id="pi-files" type="file" accept="image/*" multiple hidden>
+<input id="pi-folder" type="file" webkitdirectory hidden>
+
+<div id="pi-board" hidden>
+    <div class="pi-summary" role="status" aria-live="polite" id="pi-summary"></div>
+    <div class="pi-toolbar">
+        <button type="button" class="pi-filter is-active" data-filter="all">الكل</button>
+        <button type="button" class="pi-filter" data-filter="todo">يحتاج رقماً</button>
+        <button type="button" class="pi-filter" data-filter="bad">غير مطابق</button>
+        <button type="button" class="pi-filter" data-filter="ok">مطابق</button>
+    </div>
+    <div class="pi-table-wrap">
+        <table class="pi-table">
+            <thead>
+                <tr>
+                    <th class="pi-idx">#</th>
+                    <th>الصورة</th>
+                    <th>رقم الصنف (اكتبه من الصورة)</th>
+                    <th>التحقق من البيانات</th>
+                </tr>
+            </thead>
+            <tbody id="pi-rows"></tbody>
+        </table>
+    </div>
+    <div class="pi-actions">
+        <button type="button" class="pi-btn" id="pi-save">حفظ الصور المطابقة</button>
+        <span id="pi-save-info" class="pi-status muted" aria-live="polite"></span>
+    </div>
+    <div id="pi-result" class="pi-result" hidden></div>
+</div>
+
+<div id="pi-lightbox" class="pi-lightbox" hidden role="dialog" aria-label="عرض الصورة">
+    <img id="pi-lightbox-img" alt="">
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    window.PRODUCT_IMAGES_URLS = {
+        numbers: "{% url 'inventory_app:product_images_numbers' %}",
+        apply: "{% url 'inventory_app:product_images_apply' %}"
+    };
+</script>
+<script src="{% static 'js/product_images.js' %}"></script>
+{% endblock %}

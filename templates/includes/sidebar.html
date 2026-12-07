@@ -105,6 +105,10 @@
                 <span class="icon">🗑️</span>
                 <span class="text">حذف البيانات</span>
             </a>
+            <a href="{% url 'inventory_app:product_images' %}" class="sidebar-link {% if request.resolver_match.view_name == 'inventory_app:product_images' %}active{% endif %}">
+                <span class="icon">🖼️</span>
+                <span class="text">رفع صور المنتجات</span>
+            </a>
             <a href="{% url 'inventory_app:data_quality' %}" class="sidebar-link {% if request.resolver_match.view_name == 'inventory_app:data_quality' %}active{% endif %}">
                 <span class="icon">🛠️</span>
                 <span class="text">جودة البيانات</span>
