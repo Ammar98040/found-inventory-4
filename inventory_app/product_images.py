@@ -1,12 +1,11 @@
-"""رفع صور المنتجات جماعياً وربطها تلقائياً برقم الصنف المكتوب على الصورة.
+"""رفع صور المنتجات جماعياً وربطها برقم الصنف الذي يكتبه المستخدم يدوياً.
 
-التدفق:
-1. الواجهة ترسل كل صورة إلى ``analyze``: يقرأ Gemini رقم الصنف ويطابقه مع المنتجات.
-2. المستخدم يراجع الربط في الواجهة.
-3. الواجهة ترسل كل صورة معتمدة إلى ``apply`` لتُحفظ في حقل صورة المنتج (صورة واحدة لكل منتج).
+التدفق (بدون أي خدمة ذكاء اصطناعي أو API خارجي):
+1. الواجهة تحمّل أرقام المنتجات الموجودة (``product_numbers``) لتتحقق فورياً من كل رقم يكتبه المستخدم.
+2. المستخدم يرفع الصور ويكتب رقم الصنف لكل صورة، ويظهر له هل الرقم مطابق لمنتج موجود.
+3. عند الحفظ ترسل الواجهة كل صورة مطابقة إلى ``apply`` لتُحفظ في حقل صورة المنتج (صورة واحدة لكل منتج).
 """
 import io
-import json
 import logging
 import re
 
@@ -20,7 +19,6 @@ from PIL import Image, ImageOps
 
 from .decorators import staff_required
 from .models import Product
-from .ocr_service import configure_genai, gemini_models
 
 try:
     from django_ratelimit.decorators import ratelimit
@@ -36,23 +34,10 @@ ALLOWED_FORMATS = ('JPEG', 'PNG', 'WEBP')
 MAX_IMAGE_SIDE = 1400
 JPEG_QUALITY = 85
 MAX_DB_INT = 2 ** 31
-GEMINI_TIMEOUT_SECONDS = 30
-ANALYZE_RATE = '500/h'
-APPLY_RATE = '300/h'
-LOOKUP_RATE = '600/h'
-READ_FAILED_MESSAGE = 'تعذرت قراءة الصورة بالذكاء الاصطناعي، حاول لاحقاً'
+APPLY_RATE = '600/h'
+NUMBERS_RATE = '120/h'
 
 _DIGIT_TRANSLATION = str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789')
-
-_READ_PROMPT = """
-This image is a product photo with a printed label that reads «رقم الصنف» (item number) followed by the number.
-Extract ONLY that item number.
-- The number may contain Latin letters (for example G9 or A12) and digits.
-- If it uses Eastern Arabic digits (٠١٢٣٤٥٦٧٨٩) convert them to Western digits (0-9).
-- Ignore any other text in the image.
-Return strictly raw JSON, without markdown: {"number": "<item number or empty string>", "confidence": <0..1>}
-If you cannot read an item number, return {"number": "", "confidence": 0}.
-"""
 
 
 def normalize_product_number(raw):
@@ -61,17 +46,6 @@ def normalize_product_number(raw):
         return ''
     text = str(raw).translate(_DIGIT_TRANSLATION)
     return re.sub(r'\s+', '', text).strip('#:.-').upper()
-
-
-def find_product(number):
-    """يرجع المنتج المطابق لرقم الصنف (مطابقة تامة أولاً ثم بدون حساسية للحروف)."""
-    number = normalize_product_number(number)
-    if not number:
-        return None
-    exact = Product.objects.filter(product_number=number).first()
-    if exact is not None:
-        return exact
-    return Product.objects.filter(product_number__iexact=number).first()
 
 
 def _flatten_on_white(image):
@@ -108,45 +82,6 @@ def compress_image(data, max_side=MAX_IMAGE_SIDE, quality=JPEG_QUALITY):
     return output.getvalue()
 
 
-def _parse_reading(text):
-    cleaned = text.strip()
-    cleaned = re.sub(r'^```(?:json)?|```$', '', cleaned).strip()
-    payload = json.loads(cleaned)
-    number = normalize_product_number(payload.get('number'))
-    try:
-        confidence = float(payload.get('confidence', 0))
-    except (TypeError, ValueError):
-        confidence = 0.0
-    return number, max(0.0, min(1.0, confidence))
-
-
-def read_item_number(image_bytes, mime_type='image/jpeg'):
-    """يقرأ رقم الصنف من الصورة عبر Gemini. يرجع (الرقم، الثقة) ويرفع RuntimeError عند الفشل."""
-    import google.generativeai as genai
-
-    if not configure_genai():
-        raise RuntimeError('GEMINI_API_KEY is not configured')
-    last_error = None
-    for model_name in gemini_models():
-        try:
-            model = genai.GenerativeModel(model_name)
-            response = model.generate_content(
-                [{'mime_type': mime_type, 'data': image_bytes}, _READ_PROMPT],
-                request_options={'timeout': GEMINI_TIMEOUT_SECONDS},
-            )
-            text = response.text
-        except Exception as exc:  # خطأ API أو نموذج غير متاح: نجرب النموذج التالي
-            logger.warning('Model %s failed reading item number: %s', model_name, exc)
-            last_error = exc
-            continue
-        try:
-            return _parse_reading(text)
-        except (ValueError, AttributeError, TypeError) as exc:
-            # رد غير مفهوم: إعادة المحاولة بنموذج آخر لن تفيد وتضاعف التكلفة
-            raise RuntimeError(f'unparseable model response: {exc}') from exc
-    raise RuntimeError(f'all Gemini models failed: {last_error}')
-
-
 def _has_image(product):
     return bool(product.image or product.image_url)
 
@@ -165,6 +100,29 @@ def _product_payload(product):
     }
 
 
+@login_required
+@staff_required
+def product_images_page(request):
+    return render(request, 'inventory_app/product_images.html')
+
+
+@staff_required
+@ratelimit(key='user', rate=NUMBERS_RATE, method='GET', block=True)
+def product_numbers(request):
+    """كل المنتجات مفهرسة برقمها الموحّد، لتتحقق الواجهة فورياً من الأرقام المكتوبة."""
+    products = {}
+    queryset = Product.objects.only('id', 'product_number', 'name', 'image', 'image_url')
+    for product in queryset.order_by('id').iterator():
+        key = normalize_product_number(product.product_number)
+        if key and key not in products:
+            products[key] = _product_payload(product)
+    return JsonResponse({'products': products})
+
+
+def _safe_file_stem(product_number):
+    return re.sub(r'[^A-Za-z0-9_-]', '_', product_number) or 'product'
+
+
 def _read_upload(request):
     """يرجع (بايتات صورة مضغوطة، None) أو (None, JsonResponse خطأ)."""
     upload = request.FILES.get('image')
@@ -176,46 +134,6 @@ def _read_upload(request):
         return compress_image(upload.read()), None
     except ValueError as exc:
         return None, JsonResponse({'error': str(exc)}, status=400)
-
-
-@login_required
-@staff_required
-def product_images_page(request):
-    return render(request, 'inventory_app/product_images.html')
-
-
-@require_POST
-@staff_required
-@ratelimit(key='user', rate=ANALYZE_RATE, method='POST', block=True)
-def analyze_product_image(request):
-    """يقرأ رقم الصنف من صورة ويطابقه مع منتج. لا يحفظ شيئاً."""
-    data, error = _read_upload(request)
-    if error is not None:
-        return error
-    try:
-        number, confidence = read_item_number(data)
-    except RuntimeError:
-        logger.exception('Reading item number failed (user=%s)', request.user.pk)
-        return JsonResponse({'error': READ_FAILED_MESSAGE}, status=502)
-    number = normalize_product_number(number)
-    product = find_product(number)
-    return JsonResponse({
-        'number': number,
-        'confidence': confidence,
-        'product': _product_payload(product) if product else None,
-    })
-
-
-@staff_required
-@ratelimit(key='user', rate=LOOKUP_RATE, method='GET', block=True)
-def lookup_product(request):
-    """بحث يدوي عن منتج برقم الصنف (للصور التي لم تُقرأ أو لم تُطابَق)."""
-    product = find_product(request.GET.get('number', ''))
-    return JsonResponse({'product': _product_payload(product) if product else None})
-
-
-def _safe_file_stem(product_number):
-    return re.sub(r'[^A-Za-z0-9_-]', '_', product_number) or 'product'
 
 
 @require_POST

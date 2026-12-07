@@ -54,8 +54,7 @@ urlpatterns = [
     
     # رفع صور المنتجات جماعياً وربطها تلقائياً برقم الصنف
     path('products/images/', product_images.product_images_page, name='product_images'),
-    path('api/product-images/analyze/', product_images.analyze_product_image, name='product_images_analyze'),
-    path('api/product-images/lookup/', product_images.lookup_product, name='product_images_lookup'),
+    path('api/product-images/numbers/', product_images.product_numbers, name='product_images_numbers'),
     path('api/product-images/apply/', product_images.apply_product_image, name='product_images_apply'),
 
     # إدارة المستودعات
